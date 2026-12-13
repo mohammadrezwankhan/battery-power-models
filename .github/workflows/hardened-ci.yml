@@ -95,7 +95,7 @@ jobs:
       - name: Capture current Python outputs against the immutable parity fixture
         run: python scripts/capture_python_parity.py --output hardening-artifacts/python-parity.json
       - name: Run numerical validation
-        uses: matlab-actions/run-command@bfa857648f4895aa98a446fe41c85e0788421ed5 # v3.3.0
+        uses: matlab-actions/run-command@3a38b0a384acc7d5809d8ba153596caa17e91ae8 # v3.4.0
         with:
           command: addpath('tools'); security_numerical_gate
       - name: Verify Python outputs and source hashes after MATLAB execution
