@@ -12,7 +12,7 @@
     "distribution": "ubuntu",
     "version": "24.04"
   },
-  "native_switch_sha256": "285c70846c42e875e62b228c5f3b79a31bf938765096cf1038705b89539cb199",
+  "native_switch_sha256": "105aa38d95ca93c3e4a6ea447ccd0643e035247c3f296913fe548df969ecf713",
   "installed_packages": {
     "ANSITerminal": "0.8.5",
     "alcotest": "1.9.1",
@@ -190,7 +190,7 @@
     "uuseg": "18.0.0",
     "uutf": "1.0.4",
     "visitors": "dev",
-    "x509": "1.2.0",
+    "x509": "1.2.1",
     "xmlm": "1.4.0",
     "yaml": "3.2.0",
     "yojson": "2.2.2",
@@ -809,7 +809,19 @@
           "name": "apparmor"
         },
         "version": "4.0.1really4.0.1-0ubuntu0.24.04.9"
-      }
+      },
+      "audit_exceptions": [
+        {
+          "id": "UBUNTU-CVE-2026-156668",
+          "ecosystem": "Ubuntu:24.04:LTS",
+          "package": "apparmor",
+          "version": "4.0.1really4.0.1-0ubuntu0.24.04.9",
+          "status": "not_affected",
+          "justification": "vulnerable_code_not_present",
+          "reason": "Only the plain-text bwrap AppArmor profile is extracted from apparmor-profiles_*_all.deb; libapparmor1 (libraries/libapparmor/src/kernel.c, aa_query_link_path_len) is neither extracted nor linked. Canonical has not backported upstream commit 43099eb8 to Ubuntu 24.04 LTS.",
+          "expires_on": "2027-03-31"
+        }
+      ]
     }
   ],
   "components": {
