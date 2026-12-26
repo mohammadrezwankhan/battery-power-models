@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import hashlib
 import io
 import json
@@ -11,6 +12,7 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 
 import native_scanner
 
@@ -29,6 +31,32 @@ def archive_bytes(name: str, *, link: str | None = None) -> bytes:
             member.size = len(content)
             archive.addfile(member, io.BytesIO(content))
     return stream.getvalue()
+
+
+class WcmatchSecurityBackportTests(unittest.TestCase):
+    """Accept a reviewed dependency-range change, never a silent scanner downgrade."""
+
+    def test_exact_upstream_requirement_is_replaced(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            setup = Path(temporary) / "setup.py"
+            setup.write_text('install_requires = [\\n    "wcmatch~=8.3",\\n]\\n')
+            native_scanner.patch_wcmatch_requirement(setup)
+            updated = setup.read_text()
+            self.assertIn('"wcmatch>=13.0,<14",', updated)
+            self.assertNotIn("wcmatch~=8.3", updated)
+
+    def test_unexpected_or_duplicate_contract_is_rejected(self) -> None:
+        for original in (
+            'install_requires = ["wcmatch>=13.0",]\\n',
+            'install_requires = []\\n',
+            'install_requires = ["wcmatch~=8.3", "wcmatch~=8.3",]\\n',
+        ):
+            with self.subTest(original=original), tempfile.TemporaryDirectory() as temporary:
+                setup = Path(temporary) / "setup.py"
+                setup.write_text(original)
+                with self.assertRaises(ValueError):
+                    native_scanner.patch_wcmatch_requirement(setup)
+                self.assertEqual(setup.read_text(), original)
 
 
 class SourceIntegrityTests(unittest.TestCase):
@@ -332,20 +360,6 @@ class CachedBuildIntegrityTests(unittest.TestCase):
             )
 
 
-class OpenGrepPackagingTests(unittest.TestCase):
-    def test_patches_only_the_expected_upstream_dependency(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            setup = Path(temporary) / "setup.py"
-            setup.write_text('install_requires = ["wcmatch~=8.3", "attrs>=21.3"]\n')
-            native_scanner.pin_opengrep_wcmatch(setup)
-            self.assertEqual(
-                setup.read_text(),
-                'install_requires = ["wcmatch==11.2", "attrs>=21.3"]\n',
-            )
-            with self.assertRaisesRegex(RuntimeError, "OpenGrep wcmatch requirement"):
-                native_scanner.pin_opengrep_wcmatch(setup)
-
-
 class BuildFailureEvidenceTests(unittest.TestCase):
     """Failed external build steps must retain a truthful terminal receipt."""
 
@@ -364,6 +378,127 @@ class BuildFailureEvidenceTests(unittest.TestCase):
             report = json.loads((root / "logs/native-build-stages.json").read_text())
             self.assertEqual(report[0]["status"], "failed")
             self.assertIn("TimeoutExpired", report[0]["error"])
+
+
+class VexAuditExceptionTests(unittest.TestCase):
+    """Fail-closed, version-pinned, time-boxed VEX exception enforcement."""
+
+    def _manifest(self, **overrides: Any) -> dict[str, Any]:
+        exception: dict[str, Any] = {
+            "id": "UBUNTU-CVE-2026-156668",
+            "ecosystem": "Ubuntu:24.04:LTS",
+            "package": "apparmor",
+            "version": "4.0.1really4.0.1-0ubuntu0.24.04.9",
+            "status": "not_affected",
+            "justification": "vulnerable_code_not_present",
+            "reason": "Only plain-text profile extracted; libapparmor1 is absent.",
+            "expires_on": "2027-03-31",
+        }
+        exception.update(overrides)
+        return {
+            "scanner": {"name": "opengrep", "version": "1.33.1"},
+            "installed_packages": {},
+            "additional_audited_components": [],
+            "assets": [
+                {
+                    "name": "apparmor-profiles",
+                    "kind": "deb",
+                    "audit": {
+                        "package": {
+                            "ecosystem": "Ubuntu:24.04:LTS",
+                            "name": "apparmor",
+                        },
+                        "version": "4.0.1really4.0.1-0ubuntu0.24.04.9",
+                    },
+                    "audit_exceptions": [exception],
+                }
+            ],
+        }
+
+    def test_exact_match_unexpired_exception_passes_and_records_suppressed(self) -> None:
+        manifest = self._manifest()
+        queries = native_scanner.audit_queries(manifest)
+        report = {
+            "status": "passed",
+            "queries": queries,
+            "results": [{"vulns": [{"id": "UBUNTU-CVE-2026-156668"}]}],
+        }
+        counts = native_scanner.inspect_audit_report(
+            report, queries, manifest=manifest, today=datetime.date(2026, 12, 26)
+        )
+        self.assertEqual(counts["blocking_findings"], 0)
+        self.assertEqual(counts["suppressed_advisories"], 1)
+
+    def test_different_cve_id_on_same_version_fails_closed(self) -> None:
+        manifest = self._manifest()
+        queries = native_scanner.audit_queries(manifest)
+        exceptions = native_scanner.load_audit_exceptions(
+            manifest, today=datetime.date(2026, 12, 26)
+        )
+        findings = native_scanner.inspect_osv(
+            {"results": [{"vulns": [{"id": "UBUNTU-CVE-2026-999999"}]}]}, 1
+        )
+        blocking, suppressed = native_scanner.apply_audit_exceptions(
+            findings, queries, exceptions
+        )
+        self.assertEqual(len(blocking), 1)
+        self.assertEqual(suppressed, [])
+
+    def test_version_mismatch_fails_closed(self) -> None:
+        manifest = self._manifest(version="4.0.1really4.0.1-0ubuntu0.24.04.10")
+        with self.assertRaises(ValueError):
+            native_scanner.load_audit_exceptions(
+                manifest, today=datetime.date(2026, 12, 26)
+            )
+
+    def test_expired_exception_fails_closed(self) -> None:
+        manifest = self._manifest(expires_on="2026-12-25")
+        with self.assertRaises(RuntimeError):
+            native_scanner.load_audit_exceptions(
+                manifest, today=datetime.date(2026, 12, 26)
+            )
+
+    def test_missing_or_blank_required_fields_fail_closed(self) -> None:
+        for field in ("justification", "reason", "expires_on"):
+            with self.subTest(field=field):
+                manifest = self._manifest(**{field: "   "})
+                with self.assertRaises(ValueError):
+                    native_scanner.load_audit_exceptions(
+                        manifest, today=datetime.date(2026, 12, 26)
+                    )
+
+    def test_mixed_excepted_and_unexcepted_advisories_fail_closed(self) -> None:
+        manifest = self._manifest()
+        queries = native_scanner.audit_queries(manifest)
+        report = {
+            "status": "failed",
+            "queries": queries,
+            "results": [
+                {
+                    "vulns": [
+                        {"id": "UBUNTU-CVE-2026-156668"},
+                        {"id": "UBUNTU-CVE-2026-888888"},
+                    ]
+                }
+            ],
+        }
+        counts = native_scanner.inspect_audit_report(
+            report, queries, manifest=manifest, today=datetime.date(2026, 12, 26)
+        )
+        self.assertEqual(counts["suppressed_advisories"], 1)
+        self.assertEqual(counts["blocking_findings"], 1)
+
+    def test_text_only_deb_guard_rejects_elf_and_shared_libraries(self) -> None:
+        asset = self._manifest()["assets"][0]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "etc/apparmor.d").mkdir(parents=True)
+            (root / "etc/apparmor.d/bwrap").write_text("profile bwrap {}\n")
+            native_scanner.verify_text_only_deb_extraction(asset, root)
+            (root / "usr/lib").mkdir(parents=True)
+            (root / "usr/lib/libapparmor.so.1").write_bytes(b"\x7fELF\x02\x01\x01\x00")
+            with self.assertRaises(RuntimeError):
+                native_scanner.verify_text_only_deb_extraction(asset, root)
 
 
 if __name__ == "__main__":
