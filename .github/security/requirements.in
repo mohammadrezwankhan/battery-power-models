@@ -12,7 +12,7 @@ requests~=2.22
 rich~=13.5.2
 ruamel.yaml>=0.18.5
 typing-extensions~=4.2
-urllib3~=2.0
+urllib3~=2.8
 # CVE-2026-132276 (GHSA-53pm-wgxf-c6qf), fixed in wcmatch 11.2.
 wcmatch==13.0
 # Existing scanners and pinned source-build tooling.
